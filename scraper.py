@@ -8,22 +8,41 @@ BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 SEEN_FILE = "seen_jobs.json"
 
-TARGET_URL = "https://www.freejobalert.com/latest-notifications/"
-
-# Empty list [] = ALL India + ALL State exam notifications
-KEYWORDS = []
-
 MAX_ALERTS_PER_RUN = 15
 
-# Ignore site navigation, social, and app links
+# High-priority keywords tailored for B.Tech CSE / PG-DAC / Graduate govt & PSU exams
+HIGH_MATCH_KEYWORDS = [
+    "b.tech", "b.e", "computer", "software", "developer", "programmer",
+    "cse", "it officer", "cdac", "nic", "nielit", "drdo", "isro",
+    "gate", "psu", "ssc", "upsc", "rrb", "ibps", "sbi", "rbi",
+    "nabard", "bhel", "ntpc", "ongc", "iocl", "sail", "gail", "bel",
+    "hal", "ecil", "aai", "engineer", "analyst", "graduate", "apprentice"
+]
+
+# Skip irrelevant posts to reduce noise
+EXCLUDE_KEYWORDS = [
+    "staff nurse", "medical officer", "doctor", "mbbs", "dentist",
+    "pharmacist", "ayurvedic", "homeopathic", "driver", "sweeper",
+    "cook", "peon", "watchman", "gardener", "plumber", "carpenter",
+    "anganwadi", "asha worker", "professor", "assistant professor"
+]
+
 IGNORE_PATTERNS = [
     "play.google.com", "whatsapp.com", "telegram", "facebook.com",
     "twitter.com", "instagram.com", "youtube.com", "linkedin.com",
     "user.freejobalert.com", "colleges.freejobalert.com", "google.com/preferences",
     "/latest-notifications/", "/government-jobs/", "/last-date-reminder/",
     "/search-jobs/", "/police-defence-jobs/", "/anganwadi-recruitment/",
-    "/government-jobs-without-exams/", "register", "login", "privacy", "contact"
+    "/government-jobs-without-exams/", "register", "login", "privacy", "contact",
+    "sarkariresult.com/page/", "sarkariresult.com/category/"
 ]
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
+}
 
 
 def load_seen_jobs():
@@ -52,67 +71,104 @@ def send_telegram(message):
     return r.ok
 
 
-def fetch_jobs():
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-    }
-    resp = requests.get(TARGET_URL, headers=headers, timeout=20)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
+def is_excluded(title):
+    t = title.lower()
+    return any(k in t for k in EXCLUDE_KEYWORDS)
 
+
+def is_high_match(title):
+    t = title.lower()
+    return any(k in t for k in HIGH_MATCH_KEYWORDS)
+
+
+def fetch_freejobalert():
+    url = "https://www.freejobalert.com/latest-notifications/"
     jobs = []
-    seen_in_page = set()
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
 
-    # Only look inside content tables where actual job rows live
-    for tr in soup.select("table tr"):
-        a = tr.find("a", href=True)
-        if not a:
-            continue
+        for tr in soup.select("table tr"):
+            a = tr.find("a", href=True)
+            if not a:
+                continue
 
-        link = a["href"].strip()
-        if not link.startswith("http"):
-            continue
+            link = a["href"].strip()
+            if not link.startswith("http"):
+                continue
+            if any(pat in link.lower() for pat in IGNORE_PATTERNS):
+                continue
+            if link.rstrip("/") in ("https://www.freejobalert.com", "http://www.freejobalert.com"):
+                continue
 
-        # Skip junk/navigation URLs
-        if any(pat in link.lower() for pat in IGNORE_PATTERNS):
-            continue
+            cells = [" ".join(td.get_text().split()) for td in tr.find_all("td")]
+            if len(cells) >= 3:
+                title = " | ".join(c for c in cells[:-1] if c and c.lower() != "get details")
+            else:
+                title = " ".join(a.get_text().split())
 
-        # Skip bare homepage links
-        if link.rstrip("/") in ("https://www.freejobalert.com", "http://www.freejobalert.com"):
-            continue
+            if len(title) < 20 or is_excluded(title):
+                continue
 
-        # Grab full row text (Board + Post + Qualification) for a clear alert
-        cells = [" ".join(td.get_text().split()) for td in tr.find_all("td")]
-        if len(cells) >= 3:
-            title = " | ".join(c for c in cells[:-1] if c and c.lower() != "get details")
-        else:
+            jobs.append(("FreeJobAlert", title, link))
+    except Exception as e:
+        print(f"FreeJobAlert error: {e}")
+    return jobs
+
+
+def fetch_sarkariresult():
+    url = "https://www.sarkariresult.com/latestjob/"
+    jobs = []
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        for a in soup.select("#post ul li a[href], div.post ul li a[href], ul li a[href]"):
+            link = a["href"].strip()
             title = " ".join(a.get_text().split())
 
-        if len(title) < 20 or link in seen_in_page:
-            continue
+            if not link.startswith("http"):
+                continue
+            if "sarkariresult.com" not in link.lower():
+                continue
+            if any(pat in link.lower() for pat in IGNORE_PATTERNS):
+                continue
+            if len(title) < 18 or is_excluded(title):
+                continue
 
-        if KEYWORDS and not any(k.lower() in title.lower() for k in KEYWORDS):
-            continue
-
-        seen_in_page.add(link)
-        jobs.append((title, link))
-
+            jobs.append(("SarkariResult", title, link))
+    except Exception as e:
+        print(f"SarkariResult error: {e}")
     return jobs
 
 
 def main():
     seen = load_seen_jobs()
-    jobs = fetch_jobs()
-    print(f"Found {len(jobs)} real job link(s) on page.")
-    new_count = 0
 
-    for title, link in jobs:
+    fja_jobs = fetch_freejobalert()
+    sr_jobs = fetch_sarkariresult()
+    print(f"FreeJobAlert: {len(fja_jobs)} | SarkariResult: {len(sr_jobs)}")
+
+    # Health check alert if both portals fail or change layout
+    if len(fja_jobs) == 0 and len(sr_jobs) == 0:
+        send_telegram("⚠️ <b>Scraper Health Alert</b>\n\nBoth FreeJobAlert and SarkariResult returned 0 jobs. Site layout may have changed or access was blocked.")
+        return
+
+    all_jobs = []
+    seen_in_page = set()
+    for source, title, link in fja_jobs + sr_jobs:
+        if link not in seen_in_page:
+            seen_in_page.add(link)
+            all_jobs.append((source, title, link))
+
+    new_count = 0
+    for source, title, link in all_jobs:
         if link not in seen:
+            header = "🔥 <b>HIGH MATCH Job Alert</b>" if is_high_match(title) else "📢 <b>New Govt / State Job Alert</b>"
             msg = (
-                f"📢 <b>New Govt / State Job Alert</b>\n\n"
+                f"{header} <i>({source})</i>\n\n"
                 f"{title}\n\n"
                 f"🔗 <a href='{link}'>View Notification</a>"
             )
