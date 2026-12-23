@@ -3,7 +3,7 @@ name: Government Job Notifier
 on:
   schedule:
     # Runs every 2 hours (UTC).
-    - cron: '0 */2 * * *'
+    - cron: '30 3,8,14 * * *'
   workflow_dispatch:
 
 permissions:
